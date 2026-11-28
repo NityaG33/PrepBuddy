@@ -19,17 +19,18 @@ def set_vector_store(store):
 
 
 def load_vector_store():
-
     global vector_store
 
-    if (
-        os.path.exists(INDEX_PATH)
-        and os.path.exists(METADATA_PATH)
-    ):
-        vector_store = FAISSStore.load(
-            INDEX_PATH,
-            METADATA_PATH
-        )
+    vector_store = None
+
+    if os.path.exists(INDEX_PATH) and os.path.exists(METADATA_PATH):
+        try:
+            vector_store = FAISSStore.load(
+                INDEX_PATH,
+                METADATA_PATH,
+            )
+        except (ValueError, OSError):
+            vector_store = None
 
     return vector_store
 

@@ -1,6 +1,12 @@
 import faiss  # type: ignore[import-not-found]
 import numpy as np
+import os
 
+from services.vector_store_manifest_service import (
+    create_manifest,
+    save_manifest,
+    verify_manifest,
+)
 
 class FAISSStore:
 
@@ -9,11 +15,25 @@ class FAISSStore:
         self.documents = []
 
     def add(self, embeddings, documents):
-
         embeddings = np.array(
             embeddings,
             dtype="float32"
         )
+
+        if embeddings.ndim != 2:
+            raise ValueError(
+                "Embeddings must be a 2D array"
+            )
+
+        if embeddings.shape[1] != self.index.d:
+            raise ValueError(
+                f"Embedding dimension must be {self.index.d}"
+            )
+
+        if len(embeddings) != len(documents):
+            raise ValueError(
+                "Number of embeddings must match number of documents"
+            )
 
         self.index.add(embeddings)
         self.documents.extend(documents)
@@ -59,24 +79,71 @@ class FAISSStore:
 
         return results[:top_k]
 
-    def save(self, index_path: str, metadata_path: str):
+    def save(
+        self,
+        index_path: str,
+        metadata_path: str,
+        manifest_path: str | None = None,
+    ):
+        if manifest_path is None:
+            manifest_path = index_path + ".manifest.json"
 
-        faiss.write_index(
-            self.index,
-            index_path
-        )
+        index_temp_path = index_path + ".tmp"
+        metadata_temp_path = metadata_path + ".tmp.npy"
+        manifest_temp_path = manifest_path + ".tmp"
 
-        np.save(
-            metadata_path,
-            np.array(
-                self.documents,
-                dtype=object
-            ),
-            allow_pickle=True
-        )
+        try:
+            faiss.write_index(self.index, index_temp_path)
+
+            np.save(
+                metadata_temp_path,
+                np.array(self.documents, dtype=object),
+                allow_pickle=True,
+            )
+
+            os.replace(index_temp_path, index_path)
+            os.replace(metadata_temp_path, metadata_path)
+
+            manifest = create_manifest(
+                index_path,
+                metadata_path,
+            )
+
+            save_manifest(
+                manifest,
+                manifest_temp_path,
+            )
+
+            os.replace(manifest_temp_path, manifest_path)
+
+        finally:
+            for temp_path in (
+                index_temp_path,
+                metadata_temp_path,
+                manifest_temp_path,
+            ):
+                if os.path.exists(temp_path):
+                    os.remove(temp_path)
+
 
     @classmethod
-    def load(cls, index_path: str, metadata_path: str):
+    def load(
+        cls,
+        index_path: str,
+        metadata_path: str,
+        manifest_path: str | None = None,
+    ):
+        if manifest_path is None:
+            manifest_path = index_path + ".manifest.json"
+
+        if not verify_manifest(
+            index_path,
+            metadata_path,
+            manifest_path,
+        ):
+            raise ValueError(
+                "Vector store integrity verification failed"
+            )
 
         store = cls.__new__(cls)
 
@@ -84,8 +151,13 @@ class FAISSStore:
 
         store.documents = np.load(
             metadata_path,
-            allow_pickle=True
+            allow_pickle=True,
         ).tolist()
+
+        if store.index.ntotal != len(store.documents):
+            raise ValueError(
+                "FAISS index and document metadata count mismatch"
+            )
 
         return store
 
