@@ -37,6 +37,8 @@ from vectorstore.store import (
     save_vector_store,
 )
 from services.hash_service import calculate_file_hash
+from core.index_config import INDEX_VERSION
+
 
 router = APIRouter(
     prefix="/documents",
@@ -48,6 +50,36 @@ token_count_service = TokenCountService()
 document_processing_pipeline = (
     create_default_document_processing_pipeline()
 )
+
+
+def convert_chunks_to_metadata(
+    chunks,
+    document_id: int,
+    workspace_id: int,
+    filename: str,
+) -> list[dict]:
+    metadata_chunks = []
+
+    for chunk in chunks:
+        metadata = chunk.metadata.copy()
+
+        metadata.update({
+            "document_id": document_id,
+            "workspace_id": workspace_id,
+            "filename": filename,
+            "chunk_id": chunk.chunk_id,
+            "page": chunk.page_start,
+            "page_start": chunk.page_start,
+            "page_end": chunk.page_end,
+            "section_title": chunk.section_title,
+        })
+
+        metadata_chunks.append({
+            "text": chunk.text,
+            **metadata,
+        })
+
+    return metadata_chunks
 
 
 @router.post("/upload")
@@ -149,12 +181,14 @@ async def upload_document(
             token_service=token_count_service,
             document_id=document.id,
         )
-        
-        # 8. Attach document identity to every chunk
-        for chunk in chunks:
-            chunk["document_id"] = document.id
-            chunk["workspace_id"] = workspace.id
-            chunk["filename"] = document.filename
+
+        # Convert intelligent chunks into FAISS-compatible dictionaries.
+        chunks = convert_chunks_to_metadata(
+            chunks=chunks,
+            document_id=document.id,
+            workspace_id=workspace.id,
+            filename=document.filename,
+        )
 
         if not chunks:
             raise DocumentProcessingValidationError(
@@ -182,6 +216,7 @@ async def upload_document(
         document.status = "indexed"
         document.page_count = len(pages)
         document.chunk_count = len(chunks)
+        document.index_version = INDEX_VERSION
         document.error_message = None
 
         db.commit()

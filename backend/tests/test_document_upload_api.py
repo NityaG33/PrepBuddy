@@ -15,7 +15,8 @@ from services.hash_service import calculate_file_hash
 from api import documents
 from db.database import Base
 from db.models import Document, Workspace
-
+from schemas.document import Chunk
+from core.index_config import INDEX_VERSION
 
 
 
@@ -40,6 +41,7 @@ class TestDocumentUploadFailures(unittest.TestCase):
         self.session.close()
         self.engine.dispose()
         self.temp_directory.cleanup()
+
 
     def run_upload(self, filename: str, content: bytes) -> HTTPException:
         upload = UploadFile(filename=filename, file=BytesIO(content))
@@ -103,6 +105,7 @@ class TestDocumentUploadFailures(unittest.TestCase):
         self.assertEqual(document.status, "failed")
         self.assertIn(expected_error, document.error_message)
         self.assertEqual(Path(document.file_path).exists(), file_exists)
+        self.assertIsNone(document.index_version)
 
 
 class TestDocumentUploadSuccess(unittest.TestCase):
@@ -129,6 +132,23 @@ class TestDocumentUploadSuccess(unittest.TestCase):
         self.engine.dispose()
         self.temp_directory.cleanup()
 
+    def create_fake_chunk(self):
+        return Chunk(
+            chunk_id="test_chunk_0",
+            text="Sample document content",
+            page_start=1,
+            page_end=1,
+            section_title="Introduction",
+            metadata={
+                "chunk_index": 0,
+                "heading_path": ["Introduction"],
+                "block_types": ["paragraph"],
+                "overlap_tokens": 0,
+                "overlap_pages": [],
+                "token_count": 3,
+            },
+        )
+
     def test_successful_upload_persists_content_hash(self):
         pdf_content = b"%PDF-1.7\n"
 
@@ -141,13 +161,26 @@ class TestDocumentUploadSuccess(unittest.TestCase):
             def process(self, _file_path):
                 return {
                     "pages": [
-                        {"text": "Sample document content"}
+                        {
+                            "page_number": 1,
+                            "text": "Sample document content",
+                            "blocks": [
+                                {
+                                    "text": "Sample document content",
+                                    "block_type": "paragraph",
+                                    "heading_level": None,
+                                }
+                            ],
+                        }
                     ]
                 }
 
         class FakeVectorStore:
-            def add(self, _embeddings, _chunks):
-                pass
+            def __init__(self):
+                self.add_calls = []
+
+            def add(self, embeddings, chunks):
+                self.add_calls.append((embeddings, chunks))
 
         fake_vector_store = FakeVectorStore()
 
@@ -159,16 +192,19 @@ class TestDocumentUploadSuccess(unittest.TestCase):
             ),
             patch.object(
                 documents,
-                "create_chunks",
-                return_value=[
-                    {"text": "Sample document content"}
-                ],
-            ),
+                "extract_block_contexts",
+                return_value=[],
+            ) as mock_extract_contexts,
+            patch.object(
+                documents,
+                "assemble_chunks",
+                return_value=[self.create_fake_chunk()],
+            ) as mock_assemble_chunks,
             patch.object(
                 documents,
                 "generate_embeddings",
                 return_value=np.array([[0.1, 0.2, 0.3]]),
-            ),
+            ) as mock_generate_embeddings,
             patch.object(
                 documents,
                 "get_vector_store",
@@ -192,6 +228,32 @@ class TestDocumentUploadSuccess(unittest.TestCase):
         self.assertEqual(response["filename"], "test.pdf")
         self.assertEqual(response["total_pages"], 1)
         self.assertEqual(response["total_chunks"], 1)
+        
+
+        mock_extract_contexts.assert_called_once()
+        assembled_document = mock_extract_contexts.call_args.args[0]
+        self.assertEqual(assembled_document["pages"][0]["page_number"], 1)
+
+        mock_assemble_chunks.assert_called_once()
+        assemble_kwargs = mock_assemble_chunks.call_args.kwargs
+        self.assertEqual(assemble_kwargs["contexts"], [])
+        self.assertIs(assemble_kwargs["token_service"], documents.token_count_service)
+        self.assertEqual(assemble_kwargs["document_id"], response["document_id"])
+
+        mock_generate_embeddings.assert_called_once_with(
+            ["Sample document content"]
+        )
+
+        self.assertEqual(len(fake_vector_store.add_calls), 1)
+        _, indexed_chunks = fake_vector_store.add_calls[0]
+        self.assertEqual(len(indexed_chunks), 1)
+        self.assertEqual(indexed_chunks[0]["text"], "Sample document content")
+        self.assertEqual(indexed_chunks[0]["document_id"], response["document_id"])
+        self.assertEqual(indexed_chunks[0]["workspace_id"], response["workspace_id"])
+        self.assertEqual(indexed_chunks[0]["filename"], "test.pdf")
+        self.assertEqual(indexed_chunks[0]["page_start"], 1)
+        self.assertEqual(indexed_chunks[0]["page_end"], 1)
+        self.assertEqual(indexed_chunks[0]["section_title"], "Introduction")
 
         # Verify the persisted database record
         document = self.session.query(Document).one()
@@ -199,6 +261,7 @@ class TestDocumentUploadSuccess(unittest.TestCase):
         self.assertEqual(document.status, "indexed")
         self.assertEqual(document.filename, "test.pdf")
         self.assertEqual(document.document_version, 1)
+        self.assertEqual(document.index_version, INDEX_VERSION)
 
         # Verify the hash against the actual uploaded file
         expected_hash = calculate_file_hash(document.file_path)
@@ -217,7 +280,17 @@ class TestDocumentUploadSuccess(unittest.TestCase):
             def process(self, _file_path):
                 return {
                     "pages": [
-                        {"text": "Sample document content"}
+                        {
+                            "page_number": 1,
+                            "text": "Sample document content",
+                            "blocks": [
+                                {
+                                    "text": "Sample document content",
+                                    "block_type": "paragraph",
+                                    "heading_level": None,
+                                }
+                            ],
+                        }
                     ]
                 }
 
@@ -241,10 +314,13 @@ class TestDocumentUploadSuccess(unittest.TestCase):
             ),
             patch.object(
                 documents,
-                "create_chunks",
-                return_value=[
-                    {"text": "Sample document content"}
-                ],
+                "extract_block_contexts",
+                return_value=[],
+            ),
+            patch.object(
+                documents,
+                "assemble_chunks",
+                return_value=[self.create_fake_chunk()],
             ),
             patch.object(
                 documents,
@@ -284,7 +360,11 @@ class TestDocumentUploadSuccess(unittest.TestCase):
             ) as mock_pipeline,
             patch.object(
                 documents,
-                "create_chunks",
+                "extract_block_contexts",
+            ) as mock_extract_contexts,
+            patch.object(
+                documents,
+                "assemble_chunks",
             ) as mock_chunking,
             patch.object(
                 documents,
@@ -348,6 +428,7 @@ class TestDocumentUploadSuccess(unittest.TestCase):
 
         # Verify downstream processing was skipped.
         mock_pipeline.process.assert_not_called()
+        mock_extract_contexts.assert_not_called()
         mock_chunking.assert_not_called()
         mock_embeddings.assert_not_called()
         mock_vector_store.assert_not_called()
@@ -371,7 +452,17 @@ class TestDocumentUploadSuccess(unittest.TestCase):
             def process(self, _file_path):
                 return {
                     "pages": [
-                        {"text": "Sample document content"}
+                        {
+                            "page_number": 1,
+                            "text": "Sample document content",
+                            "blocks": [
+                                {
+                                    "text": "Sample document content",
+                                    "block_type": "paragraph",
+                                    "heading_level": None,
+                                }
+                            ],
+                        }
                     ]
                 }
 
@@ -403,10 +494,13 @@ class TestDocumentUploadSuccess(unittest.TestCase):
             ),
             patch.object(
                 documents,
-                "create_chunks",
-                return_value=[
-                    {"text": "Sample document content"}
-                ],
+                "extract_block_contexts",
+                return_value=[],
+            ),
+            patch.object(
+                documents,
+                "assemble_chunks",
+                return_value=[self.create_fake_chunk()],
             ),
             patch.object(
                 documents,
