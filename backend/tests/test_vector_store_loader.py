@@ -1,96 +1,83 @@
-import os
-
-from vectorstore import store
+import vectorstore.store as store_module
 
 
-def test_load_vector_store_when_both_files_exist(monkeypatch):
-    monkeypatch.setattr(store, "INDEX_PATH", "fake_index")
-    monkeypatch.setattr(store, "METADATA_PATH", "fake_metadata")
-
-    monkeypatch.setattr(store.os.path, "exists", lambda path: True)
-
+def test_load_vector_store_successfully(monkeypatch):
     fake_store = object()
 
     monkeypatch.setattr(
-        store.FAISSStore,
-        "load",
-        lambda index_path, metadata_path: fake_store,
+        store_module,
+        "load_current_generation",
+        lambda: fake_store,
     )
 
-    result = store.load_vector_store()
+    result = store_module.load_vector_store()
 
     assert result is fake_store
-    assert store.get_vector_store() is fake_store
+    assert store_module.get_vector_store() is fake_store
 
 
-def test_load_vector_store_when_index_is_missing(monkeypatch):
-    monkeypatch.setattr(store, "INDEX_PATH", "fake_index")
-    monkeypatch.setattr(store, "METADATA_PATH", "fake_metadata")
-
+def test_load_vector_store_when_no_generation_exists(monkeypatch):
     monkeypatch.setattr(
-        store.os.path,
-        "exists",
-        lambda path: path == "fake_metadata",
+        store_module,
+        "load_current_generation",
+        lambda: None,
     )
 
-    store.set_vector_store(object())
-
-    result = store.load_vector_store()
+    result = store_module.load_vector_store()
 
     assert result is None
-    assert store.get_vector_store() is None
+    assert store_module.get_vector_store() is None
 
 
-def test_load_vector_store_when_metadata_is_missing(monkeypatch):
-    monkeypatch.setattr(store, "INDEX_PATH", "fake_index")
-    monkeypatch.setattr(store, "METADATA_PATH", "fake_metadata")
+def test_load_vector_store_when_integrity_verification_fails(
+    monkeypatch,
+):
+    def fail_load():
+        raise ValueError("Integrity verification failed")
 
     monkeypatch.setattr(
-        store.os.path,
-        "exists",
-        lambda path: path == "fake_index",
+        store_module,
+        "load_current_generation",
+        fail_load,
     )
 
-    store.set_vector_store(object())
-
-    result = store.load_vector_store()
+    result = store_module.load_vector_store()
 
     assert result is None
-    assert store.get_vector_store() is None
+    assert store_module.get_vector_store() is None
 
 
-def test_load_vector_store_when_both_files_are_missing(monkeypatch):
-    monkeypatch.setattr(store, "INDEX_PATH", "fake_index")
-    monkeypatch.setattr(store, "METADATA_PATH", "fake_metadata")
-
-    monkeypatch.setattr(store.os.path, "exists", lambda path: False)
-
-    store.set_vector_store(object())
-
-    result = store.load_vector_store()
-
-    assert result is None
-    assert store.get_vector_store() is None
-
-
-def test_load_vector_store_when_integrity_verification_fails(monkeypatch):
-    monkeypatch.setattr(store, "INDEX_PATH", "fake_index")
-    monkeypatch.setattr(store, "METADATA_PATH", "fake_metadata")
-
-    monkeypatch.setattr(store.os.path, "exists", lambda path: True)
-
-    store.set_vector_store(object())
-
-    def raise_integrity_error(index_path, metadata_path):
-        raise ValueError("Vector store integrity verification failed")
+def test_load_vector_store_when_filesystem_error_occurs(
+    monkeypatch,
+):
+    def fail_load():
+        raise OSError("Filesystem failure")
 
     monkeypatch.setattr(
-        store.FAISSStore,
-        "load",
-        raise_integrity_error,
+        store_module,
+        "load_current_generation",
+        fail_load,
     )
 
-    result = store.load_vector_store()
+    result = store_module.load_vector_store()
 
     assert result is None
-    assert store.get_vector_store() is None
+    assert store_module.get_vector_store() is None
+
+
+def test_load_failure_resets_global_store(monkeypatch):
+    store_module.set_vector_store(object())
+
+    def fail_load():
+        raise ValueError("Integrity failure")
+
+    monkeypatch.setattr(
+        store_module,
+        "load_current_generation",
+        fail_load,
+    )
+
+    result = store_module.load_vector_store()
+
+    assert result is None
+    assert store_module.get_vector_store() is None
