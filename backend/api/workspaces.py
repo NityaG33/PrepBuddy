@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from db.database import get_db
 from db.models import Document, Workspace
-from vectorstore.store import get_vector_store, save_vector_store
+from vectorstore.store import vector_store_write
 
 router = APIRouter(
     prefix="/workspaces",
@@ -194,15 +194,9 @@ def delete_workspace_documents(
         if document.file_path
     ]
 
-    # 4. Remove all matching chunks from FAISS
-    vector_store = get_vector_store()
-    removed_chunks = 0
-
-    if vector_store is not None:
-        removed_chunks = vector_store.remove_documents(
-            document_ids
-        )
-        save_vector_store()
+    # 4. Remove matching chunks from the latest persisted FAISS generation.
+    with vector_store_write() as vector_store:
+        removed_chunks = vector_store.remove_documents(document_ids)
 
     # 5. Delete database records
     deleted_count = len(documents)

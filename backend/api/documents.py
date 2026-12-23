@@ -321,19 +321,13 @@ def delete_document(
 
     file_path = document.file_path
 
-    # Delete the database record
+    # Remove its chunks from the latest persisted FAISS generation.
+    with vector_store_write() as vector_store:
+        removed_chunks = vector_store.remove_document(document_id)
+
+    # Delete the database record after the index update succeeds.
     db.delete(document)
     db.commit()
-
-    # Remove its chunks from FAISS
-    vector_store = get_vector_store()
-    removed_chunks = 0
-
-    if vector_store is not None:
-        removed_chunks = vector_store.remove_document(
-            document_id
-        )
-        save_vector_store()
 
     # Delete the uploaded PDF from disk
     if file_path and os.path.exists(file_path):

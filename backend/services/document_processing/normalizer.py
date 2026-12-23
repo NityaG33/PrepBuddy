@@ -240,11 +240,10 @@ class DocumentNormalizer:
         blocks: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
         """
-        Build a page-based compatibility view for the current chunker.
+        Build a page-based view with structured blocks and combined text.
 
-        The structured blocks remain the source of truth. The combined `text`
-        field exists only because the Phase 2 application still uses the
-        old fixed-character chunker.
+        Structure-aware indexing consumes the blocks; combined page text is
+        retained for evaluation and compatibility with the legacy chunker.
         """
         blocks_by_page: dict[int, list[dict[str, Any]]] = {}
 
@@ -260,15 +259,14 @@ class DocumentNormalizer:
 
             pages.append(
                 {
-                    # `page` is deliberately named to match chunking_service.py.
+                    # Keep the legacy page key for the evaluation baseline.
                     "page": page_number,
 
-                    # The current chunker only understands text.
                     "text": "\n\n".join(
                         block["text"] for block in page_blocks
                     ),
 
-                    # Phase 3 will use these structured blocks directly.
+                    # Structure-aware indexing consumes normalized blocks.
                     "blocks": page_blocks,
                 }
             )
