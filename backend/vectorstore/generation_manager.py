@@ -4,8 +4,10 @@ from pathlib import Path
 import shutil
 import time
 
+from contextlib import contextmanager
 from vectorstore.faiss_store import FAISSStore
 import threading
+from filelock import FileLock
 
 
 VECTOR_STORE_ROOT = Path("data/vector_store")
@@ -13,6 +15,24 @@ GENERATIONS_DIR = VECTOR_STORE_ROOT / "generations"
 CURRENT_FILE = VECTOR_STORE_ROOT / "CURRENT"
 PREVIOUS_FILE = VECTOR_STORE_ROOT / "PREVIOUS"
 _GENERATION_LOCK = threading.RLock()
+
+_GENERATION_FILE_LOCK = FileLock(
+    str(VECTOR_STORE_ROOT / ".generation.lock")
+)
+
+
+@contextmanager
+def _generation_lock():
+    # Ensure the lock file's parent directory exists.
+    VECTOR_STORE_ROOT.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    # First coordinate threads, then coordinate processes.
+    with _GENERATION_LOCK:
+        with _GENERATION_FILE_LOCK:
+            yield
 
 
 def get_generation_paths(generation_id: str):
@@ -98,7 +118,7 @@ def get_previous_generation():
 def cleanup_orphan_generations(
     grace_period_seconds: int = 24 * 60 * 60,
 ):
-    with _GENERATION_LOCK:
+    with _generation_lock():
         try:
             current_generation = get_current_generation()
             previous_generation = get_previous_generation()
@@ -150,7 +170,7 @@ def cleanup_orphan_generations(
 
 
 def activate_generation(generation_id: str):
-    with _GENERATION_LOCK:
+    with _generation_lock():
         # Validate before writing any pointer.
         get_generation_paths(generation_id)
 
@@ -164,9 +184,8 @@ def activate_generation(generation_id: str):
         _write_pointer(CURRENT_FILE, generation_id)
 
 
-
 def save_generation(store: FAISSStore):
-    with _GENERATION_LOCK:
+    with _generation_lock():
         GENERATIONS_DIR.mkdir(parents=True, exist_ok=True)
 
         generation_id = create_generation_id()
@@ -195,7 +214,6 @@ def save_generation(store: FAISSStore):
         return generation_id
 
 
-
 def _load_generation(generation_id: str):
     paths = get_generation_paths(generation_id)
 
@@ -212,7 +230,7 @@ def _load_generation(generation_id: str):
 
 
 def load_current_generation():
-    with _GENERATION_LOCK:
+    with _generation_lock():
         current_generation = None
 
         try:

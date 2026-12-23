@@ -1,9 +1,12 @@
 
 import numpy as np
 import pytest
+import multiprocessing
+from filelock import FileLock
 
 import vectorstore.generation_manager as gm
 from vectorstore.faiss_store import FAISSStore
+
 
 
 @pytest.fixture
@@ -14,6 +17,12 @@ def configured_paths(tmp_path, monkeypatch):
     monkeypatch.setattr(gm, "GENERATIONS_DIR", root / "generations")
     monkeypatch.setattr(gm, "CURRENT_FILE", root / "CURRENT")
     monkeypatch.setattr(gm, "PREVIOUS_FILE", root / "PREVIOUS")
+
+    monkeypatch.setattr(
+        gm,
+        "_GENERATION_FILE_LOCK",
+        FileLock(str(root / ".generation.lock")),
+    )
 
     return root
 
@@ -284,3 +293,53 @@ def test_cleanup_does_not_delete_when_pointer_is_invalid(
     gm.cleanup_orphan_generations(grace_period_seconds=60)
 
     assert orphan_paths["directory"].exists()
+
+
+def acquire_file_lock(lock_path, attempting, acquired):
+    lock = FileLock(lock_path)
+
+    attempting.set()
+
+    with lock:
+        acquired.set()
+
+
+def test_generation_file_lock_blocks_other_process(
+    configured_paths,
+):
+    context = multiprocessing.get_context("spawn")
+
+    attempting = context.Event()
+    acquired = context.Event()
+
+    lock_path = str(
+        configured_paths / ".generation.lock"
+    )
+
+    process = context.Process(
+        target=acquire_file_lock,
+        args=(lock_path, attempting, acquired),
+    )
+
+    try:
+        with gm._generation_lock():
+            process.start()
+
+            assert attempting.wait(timeout=5)
+
+            # Child must remain blocked while parent owns the lock.
+            assert not acquired.wait(timeout=0.5)
+
+        # Parent released the lock. Child should now acquire it.
+        assert acquired.wait(timeout=10)
+
+        # Wait for the child to finish normally.
+        process.join(timeout=10)
+
+        assert not process.is_alive()
+        assert process.exitcode == 0
+
+    finally:
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=5)
