@@ -5,8 +5,50 @@ import multiprocessing
 from filelock import FileLock
 
 import vectorstore.generation_manager as gm
+import vectorstore.generation_manager as gm
 from vectorstore.faiss_store import FAISSStore
 
+
+@pytest.fixture
+def isolated_generation_manager(tmp_path, monkeypatch):
+    """
+    Gives each test an isolated vector-store directory.
+    """
+
+    vector_store_root = tmp_path / "vector_store"
+    generations_dir = vector_store_root / "generations"
+
+    monkeypatch.setattr(
+        gm,
+        "VECTOR_STORE_ROOT",
+        vector_store_root,
+    )
+
+    monkeypatch.setattr(
+        gm,
+        "GENERATIONS_DIR",
+        generations_dir,
+    )
+
+    monkeypatch.setattr(
+        gm,
+        "CURRENT_FILE",
+        vector_store_root / "CURRENT",
+    )
+
+    monkeypatch.setattr(
+        gm,
+        "PREVIOUS_FILE",
+        vector_store_root / "PREVIOUS",
+    )
+
+    monkeypatch.setattr(
+        gm,
+        "_GENERATION_FILE_LOCK",
+        FileLock(str(vector_store_root / ".generation.lock")),
+    )
+
+    return vector_store_root
 
 
 @pytest.fixture
@@ -100,7 +142,7 @@ def test_failed_save_does_not_change_current_generation(
     assert loaded_store.index.ntotal == 2
 
 
-def test_invalid_current_generation_returns_none(
+def test_invalid_current_generation_raises_recovery_error(
     configured_paths,
 ):
     gm.VECTOR_STORE_ROOT.mkdir(parents=True, exist_ok=True)
@@ -110,12 +152,11 @@ def test_invalid_current_generation_returns_none(
         encoding="utf-8",
     )
 
-    result = gm.load_current_generation()
+    with pytest.raises(gm.VectorStoreRecoveryError):
+        gm.load_current_generation()
 
-    assert result is None
 
-
-def test_corrupted_active_generation_returns_none(
+def test_corrupted_active_generation_raises_recovery_error(
     configured_paths,
 ):
     store = create_test_store()
@@ -125,9 +166,8 @@ def test_corrupted_active_generation_returns_none(
 
     paths["metadata"].write_bytes(b"corrupted metadata")
 
-    result = gm.load_current_generation()
-
-    assert result is None
+    with pytest.raises(gm.VectorStoreRecoveryError):
+        gm.load_current_generation()
     
 
 def test_recovers_previous_generation_when_current_is_corrupted(
@@ -152,7 +192,7 @@ def test_recovers_previous_generation_when_current_is_corrupted(
     assert gm.get_current_generation() == first_generation
 
 
-def test_returns_none_when_current_and_previous_are_corrupted(
+def test_raises_when_current_and_previous_are_corrupted(
     configured_paths,
 ):
     first_generation = gm.save_generation(create_test_store())
@@ -164,9 +204,8 @@ def test_returns_none_when_current_and_previous_are_corrupted(
     first_paths["metadata"].write_bytes(b"corrupted")
     second_paths["metadata"].write_bytes(b"corrupted")
 
-    result = gm.load_current_generation()
-
-    assert result is None
+    with pytest.raises(gm.VectorStoreRecoveryError):
+        gm.load_current_generation()
 
 
 def test_recovery_does_not_overwrite_previous_pointer(
@@ -343,3 +382,98 @@ def test_generation_file_lock_blocks_other_process(
         if process.is_alive():
             process.terminate()
             process.join(timeout=5)
+
+
+def test_load_current_generation_returns_none_for_fresh_installation(
+    isolated_generation_manager,
+):
+    result = gm.load_current_generation()
+
+    assert result is None
+
+
+def test_load_current_generation_recovers_previous_generation(
+    isolated_generation_manager,
+    monkeypatch,
+):
+    gm.VECTOR_STORE_ROOT.mkdir(parents=True, exist_ok=True)
+
+    gm.CURRENT_FILE.write_text(
+        "gen_current",
+        encoding="utf-8",
+    )
+
+    gm.PREVIOUS_FILE.write_text(
+        "gen_previous",
+        encoding="utf-8",
+    )
+
+    expected_store = object()
+
+    def mock_load_generation(generation_id):
+        if generation_id == "gen_current":
+            raise ValueError("Current generation is corrupted")
+
+        if generation_id == "gen_previous":
+            return expected_store
+
+        raise ValueError("Unknown generation")
+
+    monkeypatch.setattr(
+        gm,
+        "_load_generation",
+        mock_load_generation,
+    )
+
+    result = gm.load_current_generation()
+
+    assert result is expected_store
+
+    assert gm.CURRENT_FILE.read_text(
+        encoding="utf-8"
+    ) == "gen_previous"
+
+    assert gm.PREVIOUS_FILE.read_text(
+        encoding="utf-8"
+    ) == "gen_previous"
+
+
+def test_load_current_generation_raises_when_both_generations_are_corrupted(
+    isolated_generation_manager,
+    monkeypatch,
+):
+    gm.VECTOR_STORE_ROOT.mkdir(parents=True, exist_ok=True)
+
+    gm.CURRENT_FILE.write_text(
+        "gen_current",
+        encoding="utf-8",
+    )
+
+    gm.PREVIOUS_FILE.write_text(
+        "gen_previous",
+        encoding="utf-8",
+    )
+
+    def mock_load_generation(generation_id):
+        raise ValueError("Generation is corrupted")
+
+    monkeypatch.setattr(
+        gm,
+        "_load_generation",
+        mock_load_generation,
+    )
+
+    with pytest.raises(gm.VectorStoreRecoveryError):
+        gm.load_current_generation()
+
+
+def test_load_current_generation_raises_when_orphan_generation_exists(
+    isolated_generation_manager,
+):
+    gm.GENERATIONS_DIR.mkdir(parents=True, exist_ok=True)
+
+    orphan_generation = gm.GENERATIONS_DIR / "gen_orphan"
+    orphan_generation.mkdir()
+
+    with pytest.raises(gm.VectorStoreRecoveryError):
+        gm.load_current_generation()

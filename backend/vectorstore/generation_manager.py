@@ -21,6 +21,10 @@ _GENERATION_FILE_LOCK = FileLock(
 )
 
 
+class VectorStoreRecoveryError(RuntimeError):
+    """Raised when existing vector-store data cannot be recovered."""
+
+
 @contextmanager
 def _generation_lock():
     # Ensure the lock file's parent directory exists.
@@ -33,6 +37,16 @@ def _generation_lock():
     with _GENERATION_LOCK:
         with _GENERATION_FILE_LOCK:
             yield
+
+
+@contextmanager
+def generation_write_lock():
+    """
+    Provides exclusive access while modifying the shared
+    vector-store generation.
+    """
+    with _generation_lock():
+        yield
 
 
 def get_generation_paths(generation_id: str):
@@ -231,8 +245,9 @@ def _load_generation(generation_id: str):
 
 def load_current_generation():
     with _generation_lock():
-        current_generation = None
+        generation_state_exists = has_generation_state()
 
+        # First attempt: load CURRENT.
         try:
             current_generation = get_current_generation()
 
@@ -240,23 +255,40 @@ def load_current_generation():
                 return _load_generation(current_generation)
 
         except (ValueError, OSError):
-            # Current generation is invalid; try recovery.
             pass
 
-        # Recovery attempt: load the previously active generation.
+        # Second attempt: recover using PREVIOUS.
         try:
             previous_generation = get_previous_generation()
 
-            if previous_generation is None:
-                return None
+            if previous_generation is not None:
+                recovered_store = _load_generation(previous_generation)
 
-            recovered_store = _load_generation(previous_generation)
+                # Restore CURRENT without changing PREVIOUS.
+                _write_pointer(CURRENT_FILE, previous_generation)
 
-            # Recovery succeeded. Restore CURRENT without changing PREVIOUS.
-            _write_pointer(CURRENT_FILE, previous_generation)
- 
-            return recovered_store
+                return recovered_store
 
         except (ValueError, OSError):
+            pass
+
+        # No existing state means a fresh installation.
+        if not generation_state_exists:
             return None
 
+        # Existing state could not be recovered.
+        raise VectorStoreRecoveryError(
+            "Existing vector store generations could not be recovered"
+        )
+    
+
+def has_generation_state() -> bool:
+    """
+    Returns True if any generation state already exists.
+    """
+    return (
+        CURRENT_FILE.exists()
+        or PREVIOUS_FILE.exists()
+        or GENERATIONS_DIR.exists()
+        and any(GENERATIONS_DIR.iterdir())
+    )

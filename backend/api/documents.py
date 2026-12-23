@@ -30,12 +30,7 @@ from services.upload_validation import (
     save_pdf_upload,
 )
 from services.duplicate_service import find_duplicate_document
-from vectorstore.faiss_store import FAISSStore
-from vectorstore.store import (
-    get_vector_store,
-    set_vector_store,
-    save_vector_store,
-)
+from vectorstore.store import vector_store_write
 from services.hash_service import calculate_file_hash
 from core.index_config import INDEX_VERSION
 
@@ -199,20 +194,15 @@ async def upload_document(
         texts = [chunk["text"] for chunk in chunks]
         embeddings = generate_embeddings(texts)
 
-        # 10. Get or create the FAISS vector store.
-        vector_store = get_vector_store()
+        
+        # 10. Safely update the latest FAISS generation.
+        with vector_store_write() as vector_store:
 
-        if vector_store is None:
-            vector_store = FAISSStore(embeddings.shape[1])
-            set_vector_store(vector_store)
+            # Add vectors and metadata to the latest index.
+            vector_store.add(embeddings, chunks)
 
-        # 11. Add vectors and metadata to FAISS.
-        vector_store.add(embeddings, chunks)
 
-        # 12. Persist the FAISS index.
-        save_vector_store()
-
-        # 13. Mark the document as indexed.
+        # 11. Mark the document as indexed.
         document.status = "indexed"
         document.page_count = len(pages)
         document.chunk_count = len(chunks)

@@ -1,7 +1,6 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-
-from vectorstore.store import get_vector_store
+from vectorstore.store import refresh_vector_store
 from rag.retriever import Retriever
 from rag.rag_pipeline import answer_question
 
@@ -18,7 +17,7 @@ class ChatRequest(BaseModel):
 @router.post("")
 def chat(request: ChatRequest):
 
-    vector_store = get_vector_store()
+    vector_store = refresh_vector_store()
 
     if vector_store is None:
         raise HTTPException(

@@ -1,6 +1,7 @@
 from core.chunking_config import DEFAULT_CHUNKING_CONFIG
 
 EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
+EMBEDDING_DIMENSION = 384
 
 
 def generate_index_version(

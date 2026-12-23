@@ -4,7 +4,7 @@ from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi import HTTPException
 from sqlalchemy import create_engine
@@ -17,6 +17,8 @@ from db.database import Base
 from db.models import Document, Workspace
 from schemas.document import Chunk
 from core.index_config import INDEX_VERSION
+
+from contextlib import contextmanager
 
 
 
@@ -149,6 +151,7 @@ class TestDocumentUploadSuccess(unittest.TestCase):
             },
         )
 
+
     def test_successful_upload_persists_content_hash(self):
         pdf_content = b"%PDF-1.7\n"
 
@@ -207,12 +210,8 @@ class TestDocumentUploadSuccess(unittest.TestCase):
             ) as mock_generate_embeddings,
             patch.object(
                 documents,
-                "get_vector_store",
-                return_value=fake_vector_store,
-            ),
-            patch.object(
-                documents,
-                "save_vector_store",
+                "vector_store_write",
+                self.mock_vector_store_write(fake_vector_store),
             ),
         ):
             response = asyncio.run(
@@ -329,12 +328,8 @@ class TestDocumentUploadSuccess(unittest.TestCase):
             ),
             patch.object(
                 documents,
-                "get_vector_store",
-                return_value=fake_vector_store,
-            ),
-            patch.object(
-                documents,
-                "save_vector_store",
+                "vector_store_write",
+                self.mock_vector_store_write(fake_vector_store),
             ),
         ):
             first_response = asyncio.run(
@@ -372,12 +367,13 @@ class TestDocumentUploadSuccess(unittest.TestCase):
             ) as mock_embeddings,
             patch.object(
                 documents,
-                "get_vector_store",
-            ) as mock_vector_store,
-            patch.object(
-                documents,
-                "save_vector_store",
-            ) as mock_save,
+                "vector_store_write",
+                Mock(
+                    side_effect=AssertionError(
+                        "Vector store should not be accessed for duplicate uploads"
+                    )
+                ),
+            ) as mock_vector_store_write,
         ):
             with self.assertRaises(HTTPException) as raised:
                 asyncio.run(
@@ -431,8 +427,7 @@ class TestDocumentUploadSuccess(unittest.TestCase):
         mock_extract_contexts.assert_not_called()
         mock_chunking.assert_not_called()
         mock_embeddings.assert_not_called()
-        mock_vector_store.assert_not_called()
-        mock_save.assert_not_called()
+        mock_vector_store_write.assert_not_called()
 
 
     def test_same_pdf_can_be_uploaded_to_different_workspaces(self):
@@ -509,12 +504,8 @@ class TestDocumentUploadSuccess(unittest.TestCase):
             ),
             patch.object(
                 documents,
-                "get_vector_store",
-                return_value=fake_vector_store,
-            ),
-            patch.object(
-                documents,
-                "save_vector_store",
+                "vector_store_write",
+                self.mock_vector_store_write(fake_vector_store),
             ),
         ):
             # Upload identical bytes into Workspace 1.
@@ -565,6 +556,16 @@ class TestDocumentUploadSuccess(unittest.TestCase):
         # Both documents were independently indexed.
         self.assertEqual(first_document.status, "indexed")
         self.assertEqual(second_document.status, "indexed")
+
+
+    
+    def mock_vector_store_write(self, fake_vector_store):
+        @contextmanager
+        def fake_write():
+            yield fake_vector_store
+
+        return fake_write
+
 
 
 if __name__ == "__main__":
