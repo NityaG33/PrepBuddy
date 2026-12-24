@@ -34,7 +34,12 @@ from vectorstore.store import vector_store_write
 from services.hash_service import calculate_file_hash
 from core.index_config import INDEX_VERSION
 from services.document_version_service import (
+    get_current_processing_versions,
     get_document_version_status,
+)
+from services.reindexing_service import (
+    build_chunk_metadata,
+    prepare_document_reindex,
 )
 from core.processing_versions import (
     PROCESSOR_VERSION,
@@ -62,33 +67,13 @@ def convert_chunks_to_metadata(
     workspace_id: int,
     filename: str,
 ) -> list[dict]:
-    metadata_chunks = []
-
-    for chunk in chunks:
-        metadata = chunk.metadata.copy()
-
-        metadata.update({
-            "document_id": document_id,
-            "workspace_id": workspace_id,
-            "filename": filename,
-            "chunk_id": chunk.chunk_id,
-            "page": chunk.page_start,
-            "page_start": chunk.page_start,
-            "page_end": chunk.page_end,
-            "section_title": chunk.section_title,
-            "processor_version": PROCESSOR_VERSION,
-            "normalizer_version": NORMALIZER_VERSION,
-            "chunker_version": CHUNKER_VERSION,
-            "embedding_version": EMBEDDING_VERSION,
-            "index_version": INDEX_VERSION,
-        })
-
-        metadata_chunks.append({
-            "text": chunk.text,
-            **metadata,
-        })
-
-    return metadata_chunks
+    return build_chunk_metadata(
+        chunks=chunks,
+        document_id=document_id,
+        workspace_id=workspace_id,
+        filename=filename,
+        versions=get_current_processing_versions(),
+    )
 
 
 @router.post("/upload")
@@ -351,6 +336,122 @@ def list_workspace_documents(
         "documents": document_results,
     }
 
+
+
+@router.post("/{document_id}/reindex")
+def reindex_document(
+    document_id: int,
+    db: Session = Depends(get_db),
+):
+    # 1. Look up the document record.
+    document = (
+        db.query(Document)
+        .filter(Document.id == document_id)
+        .first()
+    )
+
+    if document is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found",
+        )
+
+    # 2. Only re-index documents that are already in an indexed state.
+    # This avoids racing with in-flight processing or accidentally indexing
+    # duplicate/invalid failed uploads.
+    if document.status != "indexed":
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Document cannot be re-indexed while status is "
+                f"'{document.status}'"
+            ),
+        )
+
+    try:
+        # 3. Prepare updated chunks, embeddings, and version metadata
+        # outside the vector-store write lock so slow work never blocks
+        # concurrent readers or writers, and failed runs leave the existing
+        # indexed version intact.
+        prepared = prepare_document_reindex(
+            document_id=document.id,
+            workspace_id=document.workspace_id,
+            filename=document.filename,
+            file_path=document.file_path,
+            pipeline=document_processing_pipeline,
+            token_service=token_count_service,
+            embedding_fn=generate_embeddings,
+        )
+
+        # 4. Atomically replace only this document's chunks in FAISS.
+        with vector_store_write() as vector_store:
+            removed_chunks = vector_store.replace_document(
+                document_id=document.id,
+                embeddings=prepared.embeddings,
+                documents=prepared.chunks,
+            )
+
+        # 5. Update processing/index metadata while keeping document_version
+        # reserved strictly for changes to the underlying PDF content.
+        document.page_count = prepared.page_count
+        document.chunk_count = prepared.chunk_count
+        document.content_hash = prepared.content_hash
+
+        document.processor_version = prepared.versions["processor_version"]
+        document.normalizer_version = prepared.versions["normalizer_version"]
+        document.chunker_version = prepared.versions["chunker_version"]
+        document.embedding_version = prepared.versions["embedding_version"]
+        document.index_version = prepared.versions["index_version"]
+        document.error_message = None
+
+        db.commit()
+        db.refresh(document)
+
+        return {
+            "document_id": document.id,
+            "workspace_id": document.workspace_id,
+            "filename": document.filename,
+            "status": document.status,
+            "document_version": document.document_version,
+            "total_pages": document.page_count,
+            "total_chunks": document.chunk_count,
+            "removed_chunks": removed_chunks,
+            "index_version": document.index_version,
+            "message": "Document re-indexed successfully",
+        }
+
+    except FileNotFoundError as exc:
+        document.error_message = str(exc)[:2000]
+        db.commit()
+
+        raise HTTPException(
+            status_code=404,
+            detail="Source PDF file not found",
+        ) from exc
+
+    except DocumentProcessingValidationError as exc:
+        document.error_message = str(exc)[:2000]
+        db.commit()
+
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+        ) from exc
+
+    except HTTPException:
+        raise
+
+    except Exception as exc:
+        db.rollback()
+        document.error_message = str(exc)[:2000]
+        db.commit()
+
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                "An unexpected error occurred while re-indexing the document"
+            ),
+        ) from exc
 
 
 @router.delete("/{document_id}")
