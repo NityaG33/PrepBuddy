@@ -30,7 +30,8 @@ from services.upload_validation import (
     save_pdf_upload,
 )
 from services.duplicate_service import find_duplicate_document
-from vectorstore.store import vector_store_write
+from vectorstore.generation_manager import get_current_generation
+from vectorstore.store import rollback_vector_store, vector_store_write
 from services.hash_service import calculate_file_hash
 from core.index_config import INDEX_VERSION
 from services.document_version_service import (
@@ -368,6 +369,9 @@ def reindex_document(
             ),
         )
 
+    previous_generation_id: str | None = None
+    vector_store_updated = False
+
     try:
         # 3. Prepare updated chunks, embeddings, and version metadata
         # outside the vector-store write lock so slow work never blocks
@@ -383,6 +387,10 @@ def reindex_document(
             embedding_fn=generate_embeddings,
         )
 
+        # Remember the active generation so we can roll back if the
+        # follow-up database commit fails after FAISS is updated.
+        previous_generation_id = get_current_generation()
+
         # 4. Atomically replace only this document's chunks in FAISS.
         with vector_store_write() as vector_store:
             removed_chunks = vector_store.replace_document(
@@ -390,6 +398,7 @@ def reindex_document(
                 embeddings=prepared.embeddings,
                 documents=prepared.chunks,
             )
+        vector_store_updated = True
 
         # 5. Update processing/index metadata while keeping document_version
         # reserved strictly for changes to the underlying PDF content.
@@ -443,8 +452,19 @@ def reindex_document(
 
     except Exception as exc:
         db.rollback()
-        document.error_message = str(exc)[:2000]
-        db.commit()
+
+        if vector_store_updated:
+            try:
+                rollback_vector_store(previous_generation_id)
+            except Exception:
+                # Best-effort rollback; preserve the original failure below.
+                pass
+
+        try:
+            document.error_message = str(exc)[:2000]
+            db.commit()
+        except Exception:
+            db.rollback()
 
         raise HTTPException(
             status_code=500,

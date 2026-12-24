@@ -5,12 +5,13 @@ import shutil
 import time
 
 from contextlib import contextmanager
+from core.config import BASE_DIR
 from vectorstore.faiss_store import FAISSStore
 import threading
 from filelock import FileLock
 
 
-VECTOR_STORE_ROOT = Path("data/vector_store")
+VECTOR_STORE_ROOT = BASE_DIR / "data" / "vector_store"
 GENERATIONS_DIR = VECTOR_STORE_ROOT / "generations"
 CURRENT_FILE = VECTOR_STORE_ROOT / "CURRENT"
 PREVIOUS_FILE = VECTOR_STORE_ROOT / "PREVIOUS"
@@ -68,20 +69,6 @@ def get_generation_paths(generation_id: str):
         "manifest": generation_dir / "manifest.json",
     }
 
-
-
-def get_current_generation():
-    if not CURRENT_FILE.exists():
-        return None
-
-    generation_id = CURRENT_FILE.read_text(
-        encoding="utf-8"
-    ).strip()
-
-    if not generation_id:
-        return None
-
-    return generation_id
 
 
 def create_generation_id():
@@ -195,6 +182,28 @@ def activate_generation(generation_id: str):
             _write_pointer(PREVIOUS_FILE, current_generation)
 
         # Activation itself is the final commit step.
+        _write_pointer(CURRENT_FILE, generation_id)
+
+
+def rollback_to_generation(generation_id: str | None):
+    """
+    Restore CURRENT to a previously known good generation ID.
+
+    Used as a compensating action when a FAISS generation write succeeds
+    but the follow-up database commit fails.
+    """
+    with _generation_lock():
+        if generation_id is None:
+            if CURRENT_FILE.exists():
+                CURRENT_FILE.unlink()
+            return
+
+        paths = get_generation_paths(generation_id)
+        if not paths["directory"].exists():
+            raise ValueError(
+                f"Cannot roll back: generation {generation_id} does not exist"
+            )
+
         _write_pointer(CURRENT_FILE, generation_id)
 
 

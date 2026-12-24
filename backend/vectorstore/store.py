@@ -11,6 +11,7 @@ from vectorstore.generation_manager import (
     load_current_generation_snapshot,
     generation_write_lock,
     get_current_generation,
+    rollback_to_generation,
 )
 
 
@@ -173,3 +174,23 @@ def vector_store_write():
         with _IN_MEMORY_STATE_LOCK:
             vector_store = latest_store
             loaded_generation_id = generation_id
+
+
+def rollback_vector_store(generation_id: str | None):
+    """
+    Roll back the active persisted generation and synchronize this
+    worker's in-memory vector store snapshot.
+    """
+    global vector_store, loaded_generation_id
+
+    with generation_write_lock():
+        rollback_to_generation(generation_id)
+
+        if generation_id is None:
+            restored_store, restored_id = None, None
+        else:
+            restored_store, restored_id = load_current_generation_snapshot()
+
+        with _IN_MEMORY_STATE_LOCK:
+            vector_store = restored_store
+            loaded_generation_id = restored_id

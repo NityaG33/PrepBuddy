@@ -83,10 +83,11 @@ def build_chunk_metadata(
     workspace_id: int,
     filename: str,
     versions: dict[str, str],
+    content_hash: str | None = None,
 ) -> list[dict[str, Any]]:
     """
     Convert assembled Chunk objects into FAISS-compatible metadata dicts,
-    stamped with document ownership and processing versions.
+    stamped with document ownership, optional source hash, and versions.
     """
     metadata_chunks: list[dict[str, Any]] = []
 
@@ -103,6 +104,9 @@ def build_chunk_metadata(
             "section_title": chunk.section_title,
             **versions,
         })
+
+        if content_hash is not None:
+            metadata["content_hash"] = content_hash
 
         metadata_chunks.append({
             "text": chunk.text,
@@ -191,6 +195,7 @@ def prepare_document_reindex(
         workspace_id=workspace_id,
         filename=clean_filename,
         versions=versions,
+        content_hash=content_hash,
     )
 
     texts = [chunk["text"] for chunk in chunk_metadata]
