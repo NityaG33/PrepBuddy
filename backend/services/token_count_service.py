@@ -1,7 +1,4 @@
 
-from transformers import AutoTokenizer
-
-
 MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 
 
@@ -16,6 +13,8 @@ class TokenCountService:
     def tokenizer(self):
         """Load tokenizer only when it is first needed."""
         if self._tokenizer is None:
+            from transformers import AutoTokenizer
+
             self._tokenizer = AutoTokenizer.from_pretrained(
                 self.model_name
             )

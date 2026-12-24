@@ -1,13 +1,29 @@
-from sentence_transformers import SentenceTransformer
+import threading
+
+from core.index_config import EMBEDDING_MODEL_NAME
+
+_MODEL = None
+_MODEL_LOCK = threading.Lock()
 
 
-model = SentenceTransformer("all-MiniLM-L6-v2")
+def get_embedding_model():
+    """Lazily load and cache the embedding model in a thread-safe singleton."""
+    global _MODEL
+
+    if _MODEL is None:
+        with _MODEL_LOCK:
+            if _MODEL is None:
+                from sentence_transformers import SentenceTransformer
+
+                _MODEL = SentenceTransformer(EMBEDDING_MODEL_NAME)
+
+    return _MODEL
 
 
 def generate_embeddings(texts: list[str]):
-    embeddings = model.encode(
-        texts,
-        normalize_embeddings=True
-    )
+    model = get_embedding_model()
 
-    return embeddings
+    return model.encode(
+        texts,
+        normalize_embeddings=True,
+    )

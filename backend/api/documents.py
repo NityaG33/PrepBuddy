@@ -13,6 +13,10 @@ from core.config import (
 )
 from db.database import get_db
 from db.models import Document, Workspace
+# Import vectorstore (faiss) before token_count_service (transformers/torch)
+# to avoid Windows OpenMP/DLL initialization conflicts.
+from vectorstore.generation_manager import get_current_generation
+from vectorstore.store import rollback_vector_store, vector_store_write
 from services.intelligent_chunking_service import (
     extract_block_contexts,
     assemble_chunks,
@@ -30,8 +34,6 @@ from services.upload_validation import (
     save_pdf_upload,
 )
 from services.duplicate_service import find_duplicate_document
-from vectorstore.generation_manager import get_current_generation
-from vectorstore.store import rollback_vector_store, vector_store_write
 from services.hash_service import calculate_file_hash
 from core.index_config import INDEX_VERSION
 from services.document_version_service import (
