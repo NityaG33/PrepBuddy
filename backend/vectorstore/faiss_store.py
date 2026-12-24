@@ -210,3 +210,55 @@ class FAISSStore:
     def remove_document(self, document_id: int) -> int:
         # Reuse the bulk deletion method for one document
         return self.remove_documents({document_id})
+
+    
+    def replace_document(
+        self,
+        document_id: int,
+        embeddings,
+        documents: list[dict],
+    ) -> int:
+        """
+        Replace all chunks belonging to one document.
+
+        Returns the number of old chunks removed.
+
+        This operation is intended to run inside vector_store_write(),
+        so the updated index is persisted only after successful completion.
+        """
+
+        # Validate replacement data before modifying the existing index.
+        embeddings = np.asarray(
+            embeddings,
+            dtype="float32",
+        )
+
+        if embeddings.ndim != 2:
+            raise ValueError("Embeddings must be a 2D array")
+
+        if embeddings.shape[1] != self.index.d:
+            raise ValueError(
+                f"Embedding dimension must be {self.index.d}"
+            )
+
+        if len(embeddings) != len(documents):
+            raise ValueError(
+                "Number of embeddings must match number of documents"
+            )
+
+        # Ensure every replacement chunk belongs to the target document.
+        if any(
+            document.get("document_id") != document_id
+            for document in documents
+        ):
+            raise ValueError(
+                "All replacement chunks must belong to the target document"
+            )
+
+        # Remove the previous chunks.
+        removed_count = self.remove_document(document_id)
+
+        # Add the replacement chunks.
+        self.add(embeddings, documents)
+
+        return removed_count

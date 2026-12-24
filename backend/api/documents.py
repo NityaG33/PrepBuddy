@@ -33,6 +33,15 @@ from services.duplicate_service import find_duplicate_document
 from vectorstore.store import vector_store_write
 from services.hash_service import calculate_file_hash
 from core.index_config import INDEX_VERSION
+from services.document_version_service import (
+    get_document_version_status,
+)
+from core.processing_versions import (
+    PROCESSOR_VERSION,
+    NORMALIZER_VERSION,
+    CHUNKER_VERSION,
+    EMBEDDING_VERSION,
+)
 
 
 router = APIRouter(
@@ -67,6 +76,11 @@ def convert_chunks_to_metadata(
             "page_start": chunk.page_start,
             "page_end": chunk.page_end,
             "section_title": chunk.section_title,
+            "processor_version": PROCESSOR_VERSION,
+            "normalizer_version": NORMALIZER_VERSION,
+            "chunker_version": CHUNKER_VERSION,
+            "embedding_version": EMBEDDING_VERSION,
+            "index_version": INDEX_VERSION,
         })
 
         metadata_chunks.append({
@@ -202,10 +216,18 @@ async def upload_document(
             vector_store.add(embeddings, chunks)
 
 
-        # 11. Mark the document as indexed.
+        # 11. Mark the document as indexed and persist
+        # the exact processing configuration used.
+
         document.status = "indexed"
         document.page_count = len(pages)
         document.chunk_count = len(chunks)
+
+        document.processor_version = PROCESSOR_VERSION
+        document.normalizer_version = NORMALIZER_VERSION
+        document.chunker_version = CHUNKER_VERSION
+        document.embedding_version = EMBEDDING_VERSION
+
         document.index_version = INDEX_VERSION
         document.error_message = None
 
@@ -284,21 +306,51 @@ def list_workspace_documents(
         .all()
     )
 
+    document_results = []
+
+    for document in documents:
+
+        # Version comparison is relevant only for indexed documents.
+        if document.status == "indexed":
+
+            version_info = get_document_version_status(document)
+
+            version_status = (
+                "outdated"
+                if version_info["is_stale"]
+                else "current"
+            )
+
+        else:
+            # Uploaded, processing, or failed documents
+            # have no completed index to evaluate.
+            version_status = "not_applicable"
+
+            version_info = {
+                "is_stale": False,
+                "outdated_components": [],
+            }
+
+        document_results.append({
+            "id": document.id,
+            "filename": document.filename,
+            "status": document.status,
+            "page_count": document.page_count,
+            "chunk_count": document.chunk_count,
+            "error_message": document.error_message,
+            "created_at": document.created_at,
+
+            # Version information
+            "version_status": version_status,
+            "is_stale": version_info["is_stale"],
+            "outdated_components": version_info["outdated_components"],
+        })
+
     return {
         "workspace_id": workspace_id,
-        "documents": [
-            {
-                "id": document.id,
-                "filename": document.filename,
-                "status": document.status,
-                "page_count": document.page_count,
-                "chunk_count": document.chunk_count,
-                "error_message": document.error_message,
-                "created_at": document.created_at,
-            }
-            for document in documents
-        ],
+        "documents": document_results,
     }
+
 
 
 @router.delete("/{document_id}")

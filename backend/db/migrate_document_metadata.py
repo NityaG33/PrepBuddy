@@ -18,7 +18,12 @@ def migrate_document_metadata():
     migrations = {
         "content_hash": "ALTER TABLE documents ADD COLUMN content_hash VARCHAR(64)",
         "document_version": "ALTER TABLE documents ADD COLUMN document_version INTEGER NOT NULL DEFAULT 1",
-        "index_version": "ALTER TABLE documents ADD COLUMN index_version VARCHAR(100)",
+        "index_version": "ALTER TABLE documents ADD COLUMN index_version VARCHAR(255)",
+
+        "processor_version": "ALTER TABLE documents ADD COLUMN processor_version VARCHAR(100)",
+        "normalizer_version": "ALTER TABLE documents ADD COLUMN normalizer_version VARCHAR(100)",
+        "chunker_version": "ALTER TABLE documents ADD COLUMN chunker_version VARCHAR(100)",
+        "embedding_version": "ALTER TABLE documents ADD COLUMN embedding_version VARCHAR(100)",
     }
 
     with engine.begin() as connection:

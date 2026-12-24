@@ -19,6 +19,12 @@ from schemas.document import Chunk
 from core.index_config import INDEX_VERSION
 
 from contextlib import contextmanager
+from core.processing_versions import (
+    PROCESSOR_VERSION,
+    NORMALIZER_VERSION,
+    CHUNKER_VERSION,
+    EMBEDDING_VERSION,
+)
 
 
 
@@ -108,6 +114,10 @@ class TestDocumentUploadFailures(unittest.TestCase):
         self.assertIn(expected_error, document.error_message)
         self.assertEqual(Path(document.file_path).exists(), file_exists)
         self.assertIsNone(document.index_version)
+        self.assertIsNone(document.processor_version)
+        self.assertIsNone(document.normalizer_version)
+        self.assertIsNone(document.chunker_version)
+        self.assertIsNone(document.embedding_version)
 
 
 class TestDocumentUploadSuccess(unittest.TestCase):
@@ -253,6 +263,30 @@ class TestDocumentUploadSuccess(unittest.TestCase):
         self.assertEqual(indexed_chunks[0]["page_start"], 1)
         self.assertEqual(indexed_chunks[0]["page_end"], 1)
         self.assertEqual(indexed_chunks[0]["section_title"], "Introduction")
+        self.assertEqual(
+            indexed_chunks[0]["processor_version"],
+            PROCESSOR_VERSION,
+        )
+
+        self.assertEqual(
+            indexed_chunks[0]["normalizer_version"],
+            NORMALIZER_VERSION,
+        )
+
+        self.assertEqual(
+            indexed_chunks[0]["chunker_version"],
+            CHUNKER_VERSION,
+        )
+
+        self.assertEqual(
+            indexed_chunks[0]["embedding_version"],
+            EMBEDDING_VERSION,
+        )
+
+        self.assertEqual(
+            indexed_chunks[0]["index_version"],
+            INDEX_VERSION,
+        )
 
         # Verify the persisted database record
         document = self.session.query(Document).one()
@@ -261,6 +295,25 @@ class TestDocumentUploadSuccess(unittest.TestCase):
         self.assertEqual(document.filename, "test.pdf")
         self.assertEqual(document.document_version, 1)
         self.assertEqual(document.index_version, INDEX_VERSION)
+        self.assertEqual(
+            document.processor_version,
+            PROCESSOR_VERSION,
+        )
+
+        self.assertEqual(
+            document.normalizer_version,
+            NORMALIZER_VERSION,
+        )
+
+        self.assertEqual(
+            document.chunker_version,
+            CHUNKER_VERSION,
+        )
+
+        self.assertEqual(
+            document.embedding_version,
+            EMBEDDING_VERSION,
+        )
 
         # Verify the hash against the actual uploaded file
         expected_hash = calculate_file_hash(document.file_path)

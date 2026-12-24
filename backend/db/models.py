@@ -50,6 +50,22 @@ class Document(Base):
     )
 
     index_version: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+
+    processor_version: Mapped[str | None] = mapped_column(
+        String(100), nullable=True
+    )
+
+    normalizer_version: Mapped[str | None] = mapped_column(
+        String(100), nullable=True
+    )
+
+    chunker_version: Mapped[str | None] = mapped_column(
+        String(100), nullable=True
+    )
+
+    embedding_version: Mapped[str | None] = mapped_column(
         String(100), nullable=True
     )
 
