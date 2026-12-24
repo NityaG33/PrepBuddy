@@ -243,7 +243,26 @@ def _load_generation(generation_id: str):
     )
 
 
-def load_current_generation():
+
+def load_current_generation_snapshot():
+    """
+    Loads the active vector-store generation and returns
+    the FAISS store together with its generation ID.
+
+    Both values are obtained under the same generation lock,
+    ensuring that they always represent the same generation.
+
+    Returns:
+        tuple[FAISSStore | None, str | None]:
+            The loaded store and its generation ID.
+
+    Recovery:
+        If CURRENT is corrupted, attempts recovery using PREVIOUS.
+        If no generation exists, returns (None, None).
+        If existing generations cannot be recovered, raises
+        VectorStoreRecoveryError.
+    """
+
     with _generation_lock():
         generation_state_exists = has_generation_state()
 
@@ -252,7 +271,9 @@ def load_current_generation():
             current_generation = get_current_generation()
 
             if current_generation is not None:
-                return _load_generation(current_generation)
+                current_store = _load_generation(current_generation)
+
+                return current_store, current_generation
 
         except (ValueError, OSError):
             pass
@@ -262,24 +283,43 @@ def load_current_generation():
             previous_generation = get_previous_generation()
 
             if previous_generation is not None:
-                recovered_store = _load_generation(previous_generation)
+                recovered_store = _load_generation(
+                    previous_generation
+                )
 
                 # Restore CURRENT without changing PREVIOUS.
-                _write_pointer(CURRENT_FILE, previous_generation)
+                _write_pointer(
+                    CURRENT_FILE,
+                    previous_generation,
+                )
 
-                return recovered_store
+                return recovered_store, previous_generation
 
         except (ValueError, OSError):
             pass
 
         # No existing state means a fresh installation.
         if not generation_state_exists:
-            return None
+            return None, None
 
         # Existing state could not be recovered.
         raise VectorStoreRecoveryError(
             "Existing vector store generations could not be recovered"
         )
+
+
+def load_current_generation():
+    """
+    Backward-compatible wrapper.
+
+    Existing callers that expect only a FAISSStore
+    can continue using this function.
+    """
+
+    store, _ = load_current_generation_snapshot()
+
+    return store
+
     
 
 def has_generation_state() -> bool:

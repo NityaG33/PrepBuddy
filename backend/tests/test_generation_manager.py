@@ -116,6 +116,67 @@ def test_load_current_generation(configured_paths):
     assert len(loaded_store.documents) == 2
 
 
+
+def test_load_current_generation_snapshot_returns_matching_id(
+    configured_paths,
+):
+    original_store = create_test_store()
+
+    generation_id = gm.save_generation(original_store)
+
+    loaded_store, loaded_generation_id = (
+        gm.load_current_generation_snapshot()
+    )
+
+    assert loaded_store is not None
+    assert loaded_generation_id == generation_id
+
+    assert loaded_store.index.ntotal == 2
+    assert len(loaded_store.documents) == 2
+
+
+
+def test_snapshot_returns_recovered_generation_id(
+    configured_paths,
+):
+    first_generation = gm.save_generation(
+        create_test_store()
+    )
+
+    second_generation = gm.save_generation(
+        create_test_store()
+    )
+
+    # Corrupt the currently active generation.
+    second_paths = gm.get_generation_paths(
+        second_generation
+    )
+
+    second_paths["metadata"].write_bytes(b"corrupted")
+
+    recovered_store, recovered_generation_id = (
+        gm.load_current_generation_snapshot()
+    )
+
+    assert recovered_store is not None
+
+    assert recovered_generation_id == first_generation
+
+    assert gm.get_current_generation() == first_generation
+
+
+
+def test_snapshot_returns_none_when_no_generation_exists(
+    configured_paths,
+):
+    loaded_store, generation_id = (
+        gm.load_current_generation_snapshot()
+    )
+
+    assert loaded_store is None
+    assert generation_id is None
+
+
 def test_failed_save_does_not_change_current_generation(
     configured_paths,
     monkeypatch,
